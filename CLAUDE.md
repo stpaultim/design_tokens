@@ -51,6 +51,9 @@ design_tokens/                           ← infrastructure only: token loading,
     design_tokens_font/                  ← font token type (font selectors, stacks)
       design_tokens_font.info
       design_tokens_font.module
+    design_tokens_utility/               ← CSS utility class generation from tokens
+      design_tokens_utility.info
+      design_tokens_utility.module
 ```
 
 ### Why sub-modules, not separate modules?
@@ -144,35 +147,65 @@ Themes place a `tokens.inc` file in their root directory. The module detects it 
 ```php
 <?php
 $info = array(
-  // Token groups for organizing the admin UI.
+  // CSS file to remove when Design Tokens is active (the theme's static variable defaults).
+  'variables_file' => 'css/opera-variables.css',
+
+  // Optional: section dividers for the admin UI. Groups are rendered under labeled <h3>
+  // headers. Backward compatible — themes without this key render groups flat as before.
+  'sections' => array(
+    array(
+      'label'  => 'Site Colors',
+      'groups' => array('header', 'buttons', 'links'),
+    ),
+    array(
+      'label'  => 'Front Page',
+      'groups' => array('hero', 'block_1', 'block_2'),
+    ),
+  ),
+
+  // Optional: sub-module list rendered as a collapsed accordion at the top of the
+  // admin page. Helps site architects know what to enable.
+  'submodules' => array(
+    array(
+      'name'        => 'Design Tokens: Color',
+      'machine'     => 'design_tokens_color',
+      'description' => 'Adds color pickers and scheme presets.',
+    ),
+  ),
+
+  // Token groups for organizing the admin UI. Can be a simple string label or an
+  // array with 'label' and optional 'description' keys.
   'groups' => array(
-    'header'     => t('Header & Footer'),
-    'hero'       => t('Hero Blocks'),
+    'header'     => array(
+      'label'       => t('Navigation & Footer'),
+      'description' => t('Primary brand color — drives nav, footer, buttons, and links.'),
+    ),
     'typography' => t('Typography'),
   ),
 
-  // Available tokens. Each token's 'type' must be provided by an
-  // enabled sub-module, otherwise it is ignored gracefully.
+  // Available tokens. Each token's 'type' must be provided by an enabled sub-module;
+  // unknown types are silently ignored (graceful degradation).
   'tokens' => array(
     'color-primary' => array(
-      'label'   => t('Background'),
-      'type'    => 'color',       // handled by design_tokens_color
-      'default' => '#6e0e0a',
-      'group'   => 'header',
+      'label'        => t('Background'),
+      'type'         => 'color',
+      'default'      => '#6e0e0a',
+      'group'        => 'header',
+      'utility'      => TRUE,       // opt into utility class generation
+      'contrast_with' => 'auto',   // auto-pick best contrast text color
     ),
     'font-heading' => array(
       'label'   => t('Heading Font'),
-      'type'    => 'font',        // handled by design_tokens_font
+      'type'    => 'font',
       'default' => 'Merriweather, Georgia, serif',
       'group'   => 'typography',
     ),
   ),
 
-  // Pre-defined schemes. Only token types provided by enabled sub-modules
-  // are applied when a scheme is selected.
+  // Pre-defined schemes. Only token types provided by enabled sub-modules are applied.
   'schemes' => array(
     'default' => array(
-      'title'  => t('Opera (default)'),
+      'title'  => t('My Theme (default)'),
       'tokens' => array(
         'color-primary' => '#6e0e0a',
         'font-heading'  => 'Merriweather, Georgia, serif',
@@ -181,6 +214,17 @@ $info = array(
   ),
 );
 ```
+
+### Important: Token defaults must match `opera-variables.css`
+
+When Design Tokens is active, it removes the theme's `variables_file` and injects its own
+`:root {}`. This means the `default` values in `tokens.inc` are what the site uses — not
+the values in `opera-variables.css`. These two must be kept in sync. A mismatch causes
+visible color differences between Design Tokens active vs. inactive states.
+
+**Example of a past bug:** `color-hero-text` was `#002000` in `tokens.inc` but `#ffffff`
+in `opera-variables.css`. Hero text appeared white without Design Tokens and dark green
+with it. Fixed by setting both to `#ffffff`.
 
 ---
 
@@ -193,18 +237,26 @@ $info = array(
 | `admin/appearance/tokens` | Overview — lists all themes with token support |
 | `admin/appearance/tokens/%theme` | Token settings for a specific theme |
 
-### Theme Settings Integration
-
-The theme settings page (`admin/appearance/settings/THEMENAME`) gets a simple notice
-with a link to the token settings page. No attempt to embed the UI there — Backdrop's
-theme settings form has too many limitations (no tabs, constrained form structure).
-
 ### Settings Page Layout
 
-- Preset scheme selector at the top
-- Token fields grouped by `group`, each rendered by the appropriate sub-module
-- Live preview iframe alongside the form
-- Save / Reset to defaults buttons
+1. Link to theme settings (for non-token options)
+2. Sub-module status accordion (if `submodules` declared in `tokens.inc`)
+3. Collapse all / Show preview buttons
+4. Preset scheme selector
+5. Token groups, organized under section headers (if `sections` declared in `tokens.inc`)
+6. Save / Reset to defaults buttons
+
+### Section Headers
+
+If `$info['sections']` is declared in `tokens.inc`, `design_tokens_settings_form()` inserts
+`<h3 class="design-tokens-section-header">` dividers between the relevant token group
+fieldsets. Styled in `css/design-tokens-admin.css`. Fully backward compatible.
+
+### Sub-module Accordion
+
+If `$info['submodules']` is declared, a collapsed `<details>` element appears at the top
+of the page listing each sub-module with its name, one-sentence description, and
+Enabled/Not enabled status. Links to the modules admin page.
 
 ### Live Preview
 
@@ -215,6 +267,14 @@ Modern approach — no image generation, no server round-trips:
 3. Uses `postMessage` to send updated CSS variable values to the iframe
 4. Iframe applies them instantly as inline `:root {}` overrides
 5. No page reload required
+
+### Important: Admin theme context
+
+The Design Tokens admin page renders under the **site's admin theme** (e.g. Seven), not
+the configured theme. This means hook implementations in a theme's `template.php` do NOT
+fire on this page. Any admin page logic that needs to run for a specific theme must be
+placed in the Design Tokens module itself (e.g. `design_tokens_settings_form()` reading
+theme-provided data from `tokens.inc`).
 
 ---
 
@@ -240,6 +300,9 @@ Modern approach — no image generation, no server round-trips:
 Registers the `color` token type. Provides:
 - Color swatch + hex text field for each color token
 - Scheme preset selector (populates all color fields at once via JS)
+- Contrast ratio badges on text/background token pairs
+- Group indicator dots in fieldset legend (red = Fail, orange = AA Large only)
+- `hook_requirements()` reports contrast failures on the Status page
 - Live preview updates via postMessage
 
 **Status:** Complete and functional.
@@ -249,73 +312,53 @@ Registers the `color` token type. Provides:
 ## Sub-module: design_tokens_font
 
 Registers the `font` token type. Provides:
-- Font selector field (select or autocomplete)
-- System font stack presets (no external requests)
-- Google Fonts integration (opt-in)
-- Optionally: font size base + modular scale ratio
+- Font selector with system stack presets and Google Fonts integration
+- Google Fonts loaded via `hook_css_alter()` (NOT `hook_preprocess_html` — unreliable for sub-modules)
+- Custom (non-preset) fonts: `design_tokens_font_extract_name()` extracts the first font
+  name and builds a Google Fonts URL automatically
+- Live preview updates via postMessage
 
-**Status:** Scaffolded. Build and test after color sub-module is stable.
+**Status:** Complete and functional.
+
+---
+
+## Sub-module: design_tokens_utility
+
+Generates CSS utility classes from token definitions, letting site architects style
+individual blocks by adding a class in the layout editor.
+
+Tokens with `'utility' => TRUE` in `tokens.inc` opt into class generation.
+
+**Status:** In development.
 
 ---
 
 ## Opera Integration
 
-Opera is the reference implementation and primary test case.
+Opera is the reference implementation and primary test case. See `themes/opera/tokens.inc`
+for a full real-world example of all `tokens.inc` features.
 
-### What's already done (2.x branch)
-- `tokens.inc` created with all 15 color tokens in 5 groups
-- All color schemes from `color.inc` ported over (default, plume, bright, night)
-- `opera-variables.css` updated to new semantic CSS custom property names
-- All CSS files updated to reference new token names
+### Opera token groups (in section order)
 
-### What remains
-- Remove `color.inc` once Design Tokens is stable (Color module dependency gone)
-- Remove color fieldsets from `theme-settings.php`
-- Add link to `admin/appearance/tokens/opera` from theme settings page
-- Add font tokens to `tokens.inc` once `design_tokens_font` sub-module is ready
+**Site Colors:** header (Navigation & Footer / primary), header_bar (Logo Bar), secondary,
+buttons, links, cards
 
-### Token naming (Color module → Design Tokens)
+**Typography:** typography (font-heading, font-body)
 
-| Old (`opera-variables.css`) | New token name | CSS custom property |
-|---|---|---|
-| `--color-one` | `color-primary` | `--color-primary` |
-| `--text-one` | `color-primary-text` | `--color-primary-text` |
-| `--link-one` | `color-primary-link` | `--color-primary-link` |
-| `--color-two` | `color-hero` | `--color-hero` |
-| `--color-three` | `color-block-1` | `--color-block-1` |
-| `--color-four` | `color-block-2` | `--color-block-2` |
-| `--color-five` | `color-block-3` | `--color-block-3` |
+**Front Page:** hero, block_1–block_9
 
----
-
-## Migration from Color Module (Future)
-
-Not a priority for v1 but keep the door open. A migration path would:
-- Read existing `color.inc` scheme definitions
-- Map color fields to token names via a theme-provided mapping
-- Import saved Color module values into Design Tokens config
+### Opera-specific hooks in template.php
+- `opera_css_alter()` — injects computed `--color-block-N-link` and `--color-block-N-text`
+  variables based on WCAG luminance of each block's background color
+- `opera_design_tokens_info_alter()` — hides block color groups beyond `front_page_block_count`
 
 ---
 
 ## Development Notes
 
-- Developed in the Opera dev environment at:
-  `/home/tim/sites/ddev/backdrop/opera-dev/docroot/modules/design_tokens`
-- Independent project — separate repo from Opera
-- Opera is used purely as the test theme during development
+- Developed alongside Opera in the same DDEV environment
+- Independent project — separate git repo from Opera
+- Opera is used as the reference test theme during development
 - Use `bee` as preferred CLI tool for Backdrop operations
 - Follow Backdrop coding standards (see global CLAUDE.md)
 - PHP compatible to 7.1 minimum
-
----
-
-## Build Order
-
-1. ~~`design_tokens.info`~~ ✓
-2. ~~`design_tokens.module`~~ ✓
-3. ~~`design_tokens.admin.inc`~~ ✓
-4. ~~`js/design-tokens-admin.js`~~ ✓
-5. ~~Opera `tokens.inc`~~ ✓
-6. ~~`design_tokens_color` sub-module~~ ✓
-7. Test end-to-end with Opera
-8. `design_tokens_font` sub-module (later)
